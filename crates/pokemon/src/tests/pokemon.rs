@@ -112,14 +112,25 @@ async fn a_single_is_added_valued_and_shown() {
 
     let (_, list) = t.get("/pokemon").await;
     assert!(
-        list.contains("Market value: <strong>27.54 €</strong>"),
+        list.contains("Market value: <strong data-card-value>27.54 €</strong>"),
         "{list}"
     );
     assert!(list.contains("Full art"));
-    let (_, table) = t.get("/pokemon?view=table&type=Water").await;
+    // the list filters in the browser: tiles and rows carry the values
+    let (_, table) = t.get("/pokemon?view=table").await;
     assert!(table.contains("<td>27.54</td>"), "{table}");
-    let (_, none) = t.get("/pokemon?type=Fire").await;
-    assert!(none.contains("No card matches these filters"));
+    for page in [&list, &table] {
+        for data in [
+            r#"data-type="Water""#,
+            r#"data-language="fr""#,
+            r#"data-full_art="1""#,
+            r#"data-sold="owned""#,
+            r#"data-value="27.54"#,
+            r#"data-order="0""#,
+        ] {
+            assert!(page.contains(data), "{data}: {page}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -238,7 +249,7 @@ async fn a_booster_opening_is_previewed_then_saved() {
     // 0.1 + 0.1 + 34.43
     let (_, list) = t.get("/pokemon").await;
     assert!(
-        list.contains("Market value: <strong>34.63 €</strong>"),
+        list.contains("Market value: <strong data-card-value>34.63 €</strong>"),
         "{list}"
     );
 }
@@ -266,12 +277,9 @@ async fn copies_are_sold_not_deleted() {
         "{page}"
     );
     let (_, list) = t.get("/pokemon").await;
-    assert!(
-        list.contains("Pokémon cards <span class=\"title-count\">(0 of 1)</span>"),
-        "sold copies are hidden"
-    );
-    let (_, list) = t.get("/pokemon?sold=sold").await;
-    assert!(list.contains("Pokémon cards <span class=\"title-count\">(1)</span>"));
+    // on the page, hidden by the browser unless asked for
+    assert!(list.contains(r#"data-sold="sold""#), "{list}");
+    assert!(list.contains(r#"<option value="owned">"#), "{list}");
 
     assert_eq!(
         t.post("/pokemon/1/delete", &[]).await.0,

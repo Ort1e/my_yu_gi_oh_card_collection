@@ -1,7 +1,7 @@
 {# The cards as a grid of pictures (common::web::tiles::CardTile, static/css/tiles.css): set `tiles` before including. Every line is always there, so they line up from tile to tile. #}
 <div class="card-grid">
   {% for tile in tiles %}
-  {% if tile.href.is_empty() %}<div class="card-tile {{ tile.shape.class() }}{% if tile.faded %} faded{% endif %}{% if tile.missing %} missing{% endif %}">{% else %}<a href="{{ tile.href }}" class="card-tile {{ tile.shape.class() }}{% if tile.faded %} faded{% endif %}{% if tile.missing %} missing{% endif %}">{% endif %}
+  {% if tile.href.is_empty() %}<div{% else %}<a href="{{ tile.href }}"{% endif %} class="card-tile {{ tile.shape.class() }}{% if tile.faded %} faded{% endif %}{% if tile.missing %} missing{% endif %}"{% if !tile.data.is_empty() %} data-filter-item{% for (key, value) in tile.data %} data-{{ key }}="{{ value }}"{% endfor %}{% endif %}>
     <div class="card-tile-picture">
       {% match tile.image %}{% when Some with (src) %}
       <img src="{{ src }}" alt="{{ tile.name }}" loading="lazy">

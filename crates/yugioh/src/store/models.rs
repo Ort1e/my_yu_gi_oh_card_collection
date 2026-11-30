@@ -40,6 +40,8 @@ pub struct CardRow {
     pub is_sold: bool,
     /// Flagged "to sell" (`card.for_sale`); private: never shown in the public copy.
     pub for_sale: bool,
+    /// Its card data's type ("Spell Card").
+    pub card_type: Option<String>,
 }
 
 impl CardRow {
@@ -51,7 +53,9 @@ impl CardRow {
              (SELECT json_extract(card_data.json_data, '$.name') FROM card_data \
               WHERE card_data.id = card.card_data_id) AS name_en, \
              {MARKET_PRICE} AS market_price, {SOLD_EXISTS} AS is_sold, \
-             card.for_sale"
+             card.for_sale, \
+             (SELECT card_data.card_type FROM card_data \
+              WHERE card_data.id = card.card_data_id) AS card_type"
         )
     }
 
@@ -88,7 +92,28 @@ impl CardRow {
             faded: self.is_sold,
             missing: false,
             ban: None,
+            data: Vec::new(),
         }
+    }
+
+    /// What the card list searches and filters on (`card_filter.js`); the
+    /// values are the filters' choices. "To sell" is private.
+    pub fn filter_data(&self) -> Vec<(&'static str, String)> {
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
+        let mut data = vec![
+            (
+                "search",
+                format!("{} {} {}", self.name, text(&self.name_en), text(&self.code)),
+            ),
+            ("status", text(&self.last_known_status)),
+            ("rarity", text(&self.rarity)),
+            ("card_type", text(&self.card_type)),
+            ("sold", self.is_sold.to_string()),
+        ];
+        if self.shows_for_sale() {
+            data.push(("for_sale", "1".to_string()));
+        }
+        data
     }
 
     /// Its estimated value: market price × condition and language factors.

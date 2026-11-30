@@ -18,36 +18,21 @@ use crate::store::prices::history::card_history;
 use crate::store::valuation::fill_lot_estimates;
 use crate::web::error::{AppResult, OrNotFound};
 use crate::web::filters;
-use crate::web::pagination::{self, Page};
 use crate::AppState;
 use common::web::tiles::{CardTile, View};
 
-/// Card search filters (Django: `CardFilterSerializer` / `filter_cards_queryset`).
-/// `sold` takes "true" / "false"; anything else means "all".
-#[derive(Debug, Default, Deserialize)]
+/// The deck builder's card search (`decks/api/reserve.rs`). The card list
+/// filters in the browser (`static/js/card_filter.js`).
+#[derive(Debug, Default)]
 pub struct CardFilter {
     pub name: Option<String>,
     pub code: Option<String>,
-    pub status: Option<String>,
-    /// A rarity label, matched exactly.
-    pub rarity: Option<String>,
     pub card_type: Option<String>,
-    pub sold: Option<String>,
-    /// "1": the copies flagged "to sell" only.
-    pub for_sale: Option<String>,
-    /// `grid` (default), `table`: [`View`].
-    pub view: Option<String>,
+    /// `Some(false)`: the copies not sold.
+    pub sold: Option<bool>,
 }
 
 impl CardFilter {
-    fn flag(value: &Option<String>) -> Option<bool> {
-        match value.as_deref() {
-            Some("true") => Some(true),
-            Some("false") => Some(false),
-            _ => None,
-        }
-    }
-
     fn text(value: &Option<String>) -> Option<&str> {
         value.as_deref().map(str::trim).filter(|v| !v.is_empty())
     }
@@ -55,13 +40,6 @@ impl CardFilter {
     /// Append `WHERE ...` (always present, possibly `WHERE 1`) to a query on `card`.
     pub fn push_where(&self, qb: &mut QueryBuilder<'_, Sqlite>) {
         qb.push(" WHERE 1");
-        if let Some(status) = Self::text(&self.status) {
-            qb.push(" AND card.last_known_status = ")
-                .push_bind(status.to_uppercase());
-        }
-        if let Some(rarity) = Self::text(&self.rarity) {
-            qb.push(" AND card.rarity = ").push_bind(rarity.to_string());
-        }
         if let Some(name) = Self::text(&self.name) {
             let pattern = like_pattern(name);
             qb.push(" AND (card.name LIKE ")
@@ -83,26 +61,10 @@ impl CardFilter {
             .push_bind(card_type.to_string())
             .push(" COLLATE NOCASE)");
         }
-        if self.for_sale.as_deref() == Some("1") && !common::export::public_copy() {
-            qb.push(" AND card.for_sale = 1");
-        }
-        if let Some(sold) = Self::flag(&self.sold) {
+        if let Some(sold) = self.sold {
             qb.push(if sold { " AND " } else { " AND NOT " })
                 .push(SOLD_EXISTS);
         }
-    }
-
-    /// The filters, URL-encoded (without the view).
-    fn querystring(&self) -> String {
-        pagination::querystring([
-            ("name", self.name.as_deref()),
-            ("code", self.code.as_deref()),
-            ("status", self.status.as_deref()),
-            ("rarity", self.rarity.as_deref()),
-            ("card_type", self.card_type.as_deref()),
-            ("sold", self.sold.as_deref()),
-            ("for_sale", self.for_sale.as_deref()),
-        ])
     }
 }
 
@@ -120,26 +82,29 @@ pub async fn card_types(pool: &crate::store::db::Pool) -> sqlx::Result<Vec<Strin
 #[template(path = "cards/list.html")]
 pub struct CardsList {
     page_title: &'static str,
-    page: Page,
     view: View,
-    total: i64,
+    total: usize,
     cards: Vec<CardRow>,
-    filter: CardFilter,
     card_types: Vec<String>,
 }
 
 impl CardsList {
     fn tiles(&self) -> Vec<CardTile> {
-        self.cards.iter().map(CardRow::tile).collect()
+        self.cards
+            .iter()
+            .map(|card| CardTile {
+                data: card.filter_data(),
+                ..card.tile()
+            })
+            .collect()
     }
 
-    /// The same filters, in the other view.
     fn other_view_href(&self) -> String {
-        self.view.other_href("/cards", &self.filter.querystring())
+        self.view.other_href("/cards")
     }
 
-    fn selected(&self, value: &Option<String>, option: &str) -> bool {
-        value.as_deref().unwrap_or("") == option
+    fn search_placeholder(&self) -> &'static str {
+        "Search a name (French or English), a code…"
     }
 
     fn rarities(&self) -> [yugioh_domain::rarity::Rarity; 34] {
@@ -147,51 +112,34 @@ impl CardsList {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct ListParams {
+    /// `grid` (default), `table`: [`View`].
+    pub view: Option<String>,
+}
+
+/// `/cards`: every copy on one page, searched and filtered in the browser.
+/// The public copy has the cards owned only.
 pub async fn list(
     State(state): State<AppState>,
-    Query(page): Query<pagination::PageParam>,
-    Query(mut filter): Query<CardFilter>,
+    Query(params): Query<ListParams>,
 ) -> AppResult<CardsList> {
     let pool = &state.pool;
-    let public = common::export::public_copy();
-    if public {
-        // the cards owned only
-        filter.sold = Some("false".into());
-    }
-
-    let mut count = QueryBuilder::new("SELECT count(*) FROM card");
-    filter.push_where(&mut count);
-    let count: i64 = count.build_query_scalar().fetch_one(pool).await?;
-    let view = View::from_param(filter.view.as_deref());
-    let page = Page::sized(
-        page.page,
-        count,
-        view.keep(&filter.querystring()),
-        view.page_size(),
-    );
+    let filter = CardFilter {
+        sold: common::export::public_copy().then_some(false),
+        ..CardFilter::default()
+    };
 
     let mut select = QueryBuilder::new(format!("SELECT {} FROM card", CardRow::columns()));
     filter.push_where(&mut select);
-    select
-        .push(" ORDER BY card.en_name, card.id LIMIT ")
-        .push_bind(page.size)
-        .push(" OFFSET ")
-        .push_bind(page.offset());
-    let cards = select.build_query_as().fetch_all(pool).await?;
+    select.push(" ORDER BY card.en_name, card.id");
+    let cards: Vec<CardRow> = select.build_query_as().fetch_all(pool).await?;
 
     Ok(CardsList {
         page_title: "Cards",
-        page,
-        view,
-        total: if public {
-            count
-        } else {
-            sqlx::query_scalar("SELECT count(*) FROM card")
-                .fetch_one(pool)
-                .await?
-        },
+        view: View::from_param(params.view.as_deref()),
+        total: cards.len(),
         cards,
-        filter,
         card_types: card_types(pool).await?,
     })
 }

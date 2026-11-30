@@ -23,6 +23,7 @@ use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use common_domain::CardStatus;
+use pokemon_domain::card_ref::japanese_alias;
 use pokemon_domain::pulls::{self, Pull};
 use pokemon_domain::{
     default_variant, is_full_art, parse_language, Catalogue, Source, Variant, LANGUAGES,
@@ -266,6 +267,12 @@ pub async fn submit(
 
     match preview(&state, &code, &language, &pulls, &mut form.errors).await? {
         Some((set_name, rows)) if form.errors.is_empty() => {
+            // `5V6a` typed for `SV6a`: the opening keeps the set's own code
+            if let Some(alias) = japanese_alias(&code).filter(|_| language == "ja") {
+                if let Some(real) = sets::remembered_id(&state.pool, &language, &alias).await? {
+                    page.values.set = real;
+                }
+            }
             page.set_name = set_name;
             page.preview = rows;
         }

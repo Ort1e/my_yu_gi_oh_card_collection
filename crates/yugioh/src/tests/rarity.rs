@@ -53,9 +53,12 @@ async fn cards_filter_and_edit() {
     let t = TestApp::new().await;
     t.post("/lots/add", &lot_with_rarity("Ultra Rare")).await;
 
-    let (status, page) = t.get("/cards?rarity=Ultra%20Rare").await;
+    // the list filters in the browser: each card carries its rarity
+    let (status, page) = t.get("/cards").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("Magicien Sombre") && !page.contains("Kuriboh"));
+    assert!(page.contains(r#"data-rarity="Ultra Rare""#), "{page}");
+    assert!(page.contains(r#"data-search="Magicien Sombre "#), "{page}");
+    assert!(page.contains("Kuriboh"), "{page}");
 
     let kuriboh = t.scalar("SELECT id FROM card WHERE name = 'Kuriboh'").await;
     let (status, _) = t

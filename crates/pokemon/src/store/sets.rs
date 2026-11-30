@@ -10,10 +10,13 @@
 //! Gallery apart, coded `ASR:TG`, while its cards print `ASR` (TG29/TG30). A number found in both is told apart by the set size
 //! printed after it (`/128`, `/030`); else both are offered ([`cards`]).
 //!
+//! A Japanese code typed with a `5` for its `S` (`5V6a`) finds the set when
+//! the code as typed finds nothing.
+//!
 //! A code usually tells its language: [`language_of`] guesses it when the
 //! form's language doesn't know the code.
 
-use pokemon_domain::card_ref::{is_set_size, same_number};
+use pokemon_domain::card_ref::{is_set_size, japanese_alias, same_number};
 use pokemon_domain::name_matches;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -145,16 +148,19 @@ fn in_family(set_code: &str, code: &str) -> bool {
 /// asks TCGdex again: a number not found may be a card added since.
 pub async fn forget(pool: &Pool, language: &str, code: &str) -> AppResult<()> {
     let code = code.trim();
+    let alias = japanese_alias(code).filter(|_| language == "ja");
     let mut tx = begin_write(pool).await?;
-    sqlx::query(
-        "DELETE FROM pokemon_set WHERE language = ?1
-             AND (lower(code) = lower(?2) OR lower(code) LIKE lower(?2) || ':%'
-                  OR lower(id) = lower(?2))",
-    )
-    .bind(language)
-    .bind(code)
-    .execute(&mut *tx)
-    .await?;
+    for code in std::iter::once(code).chain(alias.as_deref()) {
+        sqlx::query(
+            "DELETE FROM pokemon_set WHERE language = ?1
+                 AND (lower(code) = lower(?2) OR lower(code) LIKE lower(?2) || ':%'
+                      OR lower(id) = lower(?2))",
+        )
+        .bind(language)
+        .bind(code)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -251,7 +257,35 @@ fn sort(sets: &mut [SetInfo]) {
     sets.sort_by(|a, b| b.cards.len().cmp(&a.cards.len()).then(a.id.cmp(&b.id)));
 }
 
+/// A set's id as TCGdex writes it, among the remembered ones (`sv6a` →
+/// `SV6a`).
+pub async fn remembered_id(pool: &Pool, language: &str, id: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT id FROM pokemon_set WHERE language = ? AND lower(id) = lower(?)")
+        .bind(language)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// The sets of one code, as typed, else (Japanese) with its leading `5`
+/// read as an `S`.
 async fn by_code_once(
+    pool: &Pool,
+    http: &reqwest::Client,
+    language: &str,
+    code: &str,
+) -> AppResult<Vec<SetInfo>> {
+    let code = code.trim();
+    let sets = by_exact_code(pool, http, language, code).await?;
+    match japanese_alias(code) {
+        Some(alias) if sets.is_empty() && language == "ja" => {
+            by_exact_code(pool, http, language, &alias).await
+        }
+        _ => Ok(sets),
+    }
+}
+
+async fn by_exact_code(
     pool: &Pool,
     http: &reqwest::Client,
     language: &str,

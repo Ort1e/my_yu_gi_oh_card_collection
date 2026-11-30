@@ -1,0 +1,52 @@
+{# The two card lists (Yu-Gi-Oh! and Pokémon): every card on one page, searched and filtered in the browser (static/js/card_filter.js), in the app and the public copy alike. A card (tile or table row) carries `data-filter-item`, `data-search` and one `data-<filter>` per control; a control names its filter in `data-filter-field`. Blocks: add_button, summary, filters (the controls of the Filter popup), items. #}
+{% extends "base.html" %}
+
+{% block title %}{{ page_title }}{% endblock %}
+
+{% block extra_css %}
+  <link rel="stylesheet" href="/static/css/card.css">
+  <link rel="stylesheet" href="/static/css/filtering.css">
+  {% block more_css %}{% endblock %}
+{% endblock %}
+
+{% block content %}
+<div class="inside-container">
+  <h1>{{ page_title }} <span class="title-count" data-card-count>({{ total }})</span></h1>
+
+  {% if !common::export::public_copy() %}
+  {% block add_button %}{% endblock %}
+  {% endif %}
+
+  {% block summary %}{% endblock %}
+
+  <div class="table-tools">
+    <input type="search" data-filter-field="q" data-filter-kind="words" autocomplete="off" placeholder="{{ self.search_placeholder() }}" aria-label="Search the cards">
+  </div>
+
+  {% block items %}{% endblock %}
+
+  <p data-card-none hidden>No card matches this search and these filters.</p>
+
+  <button id="filter-badge" class="floating-button">Filter</button>
+  <div id="filter-modal" class="filter-modal hidden">
+    <div class="filter-content">
+      <form data-card-filters>
+        <h2>Filter the cards</h2>
+        {% block filters %}{% endblock %}
+        <div class="button-row">
+          <button type="submit">Done</button>
+          <button type="button" class="btn-secondary" data-filter-reset>Reset</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+  <script src="/static/js/filter_modal.js"></script>
+  <script src="/static/js/card_filter.js"></script>
+  <script src="/static/js/tables.js"></script>
+  <script src="/static/js/card_preview.js"></script>
+  {% block more_js %}{% endblock %}
+{% endblock %}
