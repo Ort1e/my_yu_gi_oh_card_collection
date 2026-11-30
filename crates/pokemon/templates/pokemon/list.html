@@ -1,4 +1,4 @@
-{% extends "list_base.html" %}
+{% extends "card_list_base.html" %}
 
 {% block body_class %}pokemon{% endblock %}
 {% block nav %}{% include "partials/pokemon_nav.html" %}{% endblock %}
@@ -10,15 +10,15 @@
 
 {% block summary %}
   <p class="pokemon-summary">
-    Market value: <strong>{{ self.value_text() }} €</strong>
-    {% if without_price > 0 %}<span class="muted">({{ without_price }} without a price)</span>{% endif %}
-    · <a href="{{ self.other_view_href() }}">{{ view.other_label() }}</a>
+    Market value: <strong data-card-value>{{ self.value_text() }} €</strong>
+    <span class="muted" data-card-without-price{% if without_price == 0 %} hidden{% endif %}>({{ without_price }} without a price)</span>
+    · <a href="{{ self.other_view_href() }}" data-keep-filters>{{ view.other_label() }}</a>
   </p>
 {% endblock %}
 
 {% block items %}
   {% if copies.is_empty() %}
-    <p>{% if total == 0 %}No card yet: add a booster opening or a card with the "Add" menu.{% else %}No card matches these filters.{% endif %}</p>
+    <p>No card yet: add a booster opening or a card with the "Add" menu.</p>
   {% else if view.is_table() %}
     <div class="table-scroll">
     <table class="numbers sortable">
@@ -37,7 +37,7 @@
       </thead>
       <tbody>
         {% for copy in copies %}
-        <tr>
+        <tr data-filter-item{% for (key, value) in copy.filter_data(loop.index0) %} data-{{ key }}="{{ value }}"{% endfor %}>
           <td><a href="/pokemon/{{ copy.id }}">{{ copy.name() }}</a>{% if copy.full_art %} <span class="tag">Full art</span>{% endif %}{% if copy.is_graded() %} <span class="tag">{{ copy.grading() }}</span>{% endif %}{% if copy.is_sold() %} <span class="tag">Sold</span>{% endif %}</td>
           <td class="text">{{ copy.set_name }}</td>
           <td class="text">{{ copy.local_id }}</td>
@@ -63,75 +63,57 @@
   <div class="button-row"><a href="/pokemon/add/booster" class="btn">Add a booster opening</a> <a href="/pokemon/add" class="btn btn-secondary">Add one card</a></div>
 {% endblock %}
 
-{% block filter %}
-  <button id="filter-badge" class="floating-button">Filter</button>
-  <div id="filter-modal" class="filter-modal hidden">
-    <div class="filter-content">
-      <form method="get">
-        <h2>Filter the cards</h2>
-        <input type="hidden" name="view" value="{{ view.code() }}">
+{% block filters %}
+  <label for="type">Type:</label>
+  <select id="type" data-filter-field="type" data-filter-kind="list">
+    <option value="">Any</option>
+    {% for kind in options.types %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}
+  </select>
 
-        <label for="q">Name:</label>
-        <input type="search" name="q" id="q" value="{{ self.q_value() }}" placeholder="French, English or Japanese">
+  <label for="set">Set:</label>
+  <select id="set" data-filter-field="set">
+    <option value="">Any</option>
+    {% for (id, name) in options.sets %}<option value="{{ id }}">{{ name }}</option>{% endfor %}
+  </select>
 
-        <label for="type">Type:</label>
-        <select name="type" id="type">
-          <option value="">Any</option>
-          {% for kind in options.types %}<option value="{{ kind }}" {% if self.type_is(kind) %}selected{% endif %}>{{ kind }}</option>{% endfor %}
-        </select>
+  <label for="rarity">Rarity:</label>
+  <select id="rarity" data-filter-field="rarity">
+    <option value="">Any</option>
+    {% for rarity in options.rarities %}<option value="{{ rarity }}">{{ rarity }}</option>{% endfor %}
+  </select>
 
-        <label for="set">Set:</label>
-        <select name="set" id="set">
-          <option value="">Any</option>
-          {% for (id, name) in options.sets %}<option value="{{ id }}" {% if self.set_is(id) %}selected{% endif %}>{{ name }}</option>{% endfor %}
-        </select>
+  <label for="language">Language:</label>
+  <select id="language" data-filter-field="language">
+    <option value="">Any</option>
+    {% for (label, code) in options.languages %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+  </select>
 
-        <label for="rarity">Rarity:</label>
-        <select name="rarity" id="rarity">
-          <option value="">Any</option>
-          {% for rarity in options.rarities %}<option value="{{ rarity }}" {% if self.rarity_is(rarity) %}selected{% endif %}>{{ rarity }}</option>{% endfor %}
-        </select>
+  <label for="source">Obtained from:</label>
+  <select id="source" data-filter-field="source">
+    <option value="">Anywhere</option>
+    {% for source in self.sources() %}<option value="{{ source.code() }}">{{ source.label() }}</option>{% endfor %}
+  </select>
 
-        <label for="language">Language:</label>
-        <select name="language" id="language">
-          <option value="">Any</option>
-          {% for (label, code) in options.languages %}<option value="{{ code }}" {% if self.language_is(code) %}selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select>
+  <label class="switch"><input type="checkbox" value="1" data-filter-field="full_art"> Full arts only</label>
+  <label class="switch"><input type="checkbox" value="1" data-filter-field="graded"> Graded only</label>
 
-        <label for="source">Obtained from:</label>
-        <select name="source" id="source">
-          <option value="">Anywhere</option>
-          {% for source in self.sources() %}<option value="{{ source.code() }}" {% if self.source_is(source.code()) %}selected{% endif %}>{{ source.label() }}</option>{% endfor %}
-        </select>
+  {% if !common::export::public_copy() %}
+  <label for="sold">Show:</label>
+  <select id="sold" data-filter-field="sold" data-filter-all="all">
+    <option value="owned">The cards I have</option>
+    <option value="sold">The cards sold</option>
+    <option value="all">All</option>
+  </select>
+  {% endif %}
 
-        <label class="switch"><input type="checkbox" name="full_art" value="1" {% if self.full_art_checked() %}checked{% endif %}> Full arts only</label>
-        <label class="switch"><input type="checkbox" name="graded" value="1" {% if self.graded_checked() %}checked{% endif %}> Graded only</label>
-
-        <label for="sold">Show:</label>
-        <select name="sold" id="sold">
-          <option value="owned" {% if self.sold_is("owned") %}selected{% endif %}>The cards I have</option>
-          <option value="sold" {% if self.sold_is("sold") %}selected{% endif %}>The cards sold</option>
-          <option value="all" {% if self.sold_is("all") %}selected{% endif %}>All</option>
-        </select>
-
-        <label for="sort">Sort by:</label>
-        <select name="sort" id="sort">
-          <option value="set" {% if self.sort_is("set") %}selected{% endif %}>Set and number</option>
-          <option value="price" {% if self.sort_is("price") %}selected{% endif %}>Value, highest first</option>
-          <option value="added" {% if self.sort_is("added") %}selected{% endif %}>Latest obtained first</option>
-        </select>
-
-        <div class="button-row">
-          <button type="submit">Apply</button>
-          <a href="/pokemon" class="btn btn-secondary">Reset</a>
-        </div>
-      </form>
-    </div>
-  </div>
+  <label for="sort">Sort by:</label>
+  <select id="sort" data-filter-field="sort" data-filter-sort>
+    <option value="set">Set and number</option>
+    <option value="price">Value, highest first</option>
+    <option value="added">Latest obtained first</option>
+  </select>
 {% endblock %}
 
 {% block more_js %}
-  <script src="/static/js/tables.js"></script>
-  <script src="/static/js/card_preview.js"></script>
   <script src="/static/js/glitter.js" data-glitter="festive" defer></script>
 {% endblock %}

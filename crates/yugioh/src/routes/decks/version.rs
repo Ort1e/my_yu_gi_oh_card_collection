@@ -270,6 +270,7 @@ pub async fn page(State(state): State<AppState>, Path(id): Path<i64>) -> AppResu
                     faded: false,
                     missing: card.missing,
                     ban: card.card_data_id.and_then(|d| statuses.get(&d).copied()),
+                    data: Vec::new(),
                 }
             })
             .collect();

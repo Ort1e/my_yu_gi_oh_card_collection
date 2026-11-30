@@ -29,6 +29,12 @@
     transform: translateY(-3px);
 }
 
+/* Left out by the search or a filter (card_filter.js): `display` above
+   would show it anyway. */
+.card-tile[hidden] {
+    display: none;
+}
+
 /* A card sold: still listed, faded. */
 .card-tile.faded {
     opacity: 0.6;

@@ -45,8 +45,7 @@ pub async fn reserve(
         name: name.clone(),
         code: code.clone(),
         card_type: card_type.clone(),
-        sold: Some("false".into()),
-        ..CardFilter::default()
+        sold: Some(false),
     };
 
     let mut qb = QueryBuilder::new("SELECT card.card_data_id, MIN(card.name) FROM card");

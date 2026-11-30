@@ -66,6 +66,12 @@ async fn the_public_copy_holds_nothing_private() {
     )
     .await;
 
+    // a copy flagged "to sell": private
+    sqlx::query("UPDATE card SET for_sale = 1")
+        .execute(&t.state.pool)
+        .await
+        .unwrap();
+
     // a picture the app has (the copy never downloads one in tests)
     std::fs::create_dir_all(t.state.media_dir.join("card_images")).unwrap();
     std::fs::write(
@@ -116,6 +122,7 @@ async fn the_public_copy_holds_nothing_private() {
         "img/books-1-cover.webp",
         "static/css/style.css",
         "static/js/card_preview.js",
+        "static/js/card_filter.js",
         "static/js/card_zoom.js",
         "static/js/back_link.js",
     ] {
@@ -140,6 +147,17 @@ async fn the_public_copy_holds_nothing_private() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "html") {
             pages += &std::fs::read_to_string(&path).unwrap();
+        }
+    }
+    // the card lists are searched in the browser, in the copy too
+    for list in ["cards.html", "cards-view-table.html", "pokemon.html"] {
+        let page = std::fs::read_to_string(out.join(list)).unwrap();
+        for search in [
+            r#"data-filter-field="q""#,
+            r#"data-filter-field="rarity""#,
+            "data-filter-item data-search=",
+        ] {
+            assert!(page.contains(search), "{list}: {search} is missing");
         }
     }
     // shown: the collections, the app's layout
@@ -232,6 +250,11 @@ async fn the_public_copy_holds_nothing_private() {
         "name=\"version_name\"",
         "webmanifest",
         "app_install.js",
+        "To sell",
+        "for_sale",
+        r#"data-filter-field="sold""#,
+        r#"data-sold="true""#,
+        r#"data-sold="sold""#,
     ] {
         assert!(!pages.contains(private), "{private} is in the public copy");
     }

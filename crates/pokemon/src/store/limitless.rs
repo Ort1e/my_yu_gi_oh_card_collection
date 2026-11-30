@@ -7,12 +7,16 @@
 //! on their file server, `code` being the set's printed code (TCGdex's
 //! `abbreviation.official`: `MEP`, `MEG`, `SFA`). A print that isn't there
 //! answers 404: a `HEAD` tells, nothing is downloaded here.
+//!
+//! The Japanese scans sit apart, at `tpc/{set id}/{set id}_{number}_R_JP_LG.png`
+//! (the number without leading zeros; a missing one answers 403).
 
 use std::time::Duration;
 
 use common::http::Throttle;
 
 const BASE_URL: &str = "https://limitlesstcg.nyc3.digitaloceanspaces.com/tpci";
+const JAPANESE_URL: &str = "https://limitlesstcg.nyc3.digitaloceanspaces.com/tpc";
 const TIMEOUT: Duration = Duration::from_secs(15);
 static LIMITLESS: Throttle = Throttle::new(Duration::from_millis(500));
 
@@ -42,8 +46,23 @@ fn padded(number: &str) -> String {
     }
 }
 
-/// `url` when it answers with an image.
-async fn existing(http: &reqwest::Client, url: String) -> Option<String> {
+/// A Japanese scan's URL: `049` → `49`.
+pub fn japanese_url(set_id: &str, number: &str) -> String {
+    let number = match number.trim_start_matches('0') {
+        "" => number,
+        trimmed => trimmed,
+    };
+    format!("{JAPANESE_URL}/{set_id}/{set_id}_{number}_R_JP_LG.png")
+}
+
+/// The Japanese scan of a print, `None` when there is none.
+pub async fn find_japanese(http: &reqwest::Client, set_id: &str, number: &str) -> Option<String> {
+    existing(http, japanese_url(set_id, number)).await
+}
+
+/// `url` when it answers with an image (a status of success: a missing file
+/// can answer with an image content type too).
+pub(crate) async fn existing(http: &reqwest::Client, url: String) -> Option<String> {
     LIMITLESS.wait().await;
     let response = http.head(&url).timeout(TIMEOUT).send().await.ok()?;
     let is_image = response
@@ -71,6 +90,21 @@ pub async fn find(http: &reqwest::Client, code: &str, number: &str) -> Option<Fo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn japanese_urls_drop_leading_zeros() {
+        // The two Japanese cards already in the collection without a
+        // TCGdex picture: M1S-049 and M1S-069.
+        assert_eq!(
+            japanese_url("M1S", "049"),
+            "https://limitlesstcg.nyc3.digitaloceanspaces.com/tpc/M1S/M1S_49_R_JP_LG.png"
+        );
+        assert_eq!(
+            japanese_url("M1S", "069"),
+            "https://limitlesstcg.nyc3.digitaloceanspaces.com/tpc/M1S/M1S_69_R_JP_LG.png"
+        );
+        assert!(japanese_url("SV3a", "71").ends_with("/tpc/SV3a/SV3a_71_R_JP_LG.png"));
+    }
 
     #[test]
     fn urls_pad_numbers() {

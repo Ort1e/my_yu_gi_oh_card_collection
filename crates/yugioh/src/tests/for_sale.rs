@@ -30,10 +30,11 @@ async fn flag_and_unflag_from_the_card_page() {
 
     let (_, page) = t.get(&format!("/cards/{}", cards[0])).await;
     assert!(page.contains("Not to sell any more"), "{page}");
-    let (_, list) = t.get("/cards?for_sale=1").await;
-    assert!(list.contains(&format!("/cards/{}\"", cards[0])), "{list}");
-    assert!(!list.contains(&format!("/cards/{}\"", cards[1])), "{list}");
-    assert!(list.contains("To sell"), "{list}");
+    // every copy is on the list; the flagged one carries what the filter reads
+    let (_, list) = t.get("/cards").await;
+    assert!(list.contains(&format!("/cards/{}\"", cards[1])), "{list}");
+    assert_eq!(list.matches(r#"data-for_sale="1""#).count(), 1, "{list}");
+    assert!(list.contains(r#"data-filter-field="for_sale""#), "{list}");
 
     t.post(
         &format!("/cards/{}/for-sale", cards[0]),

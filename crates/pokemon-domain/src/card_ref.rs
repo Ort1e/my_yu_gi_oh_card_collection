@@ -25,14 +25,25 @@ use regex::Regex;
 /// or a single letter (`B`).
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Za-z]{0,5}\d{1,4}|[A-Za-z])$").unwrap());
-/// A set code: letters, digits, `.` or `-`, with at least one letter
-/// ([`is_set_code`]): `FNE`, `SV6a`, `SV-P`, `30C`.
+/// The characters of a set code: letters, digits, `.` or `-` (the rest of
+/// the rule: [`is_set_code`]): `FNE`, `SV6a`, `SV-P`, `30C`.
 static SET_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9.\-]{1,9}$").unwrap());
 
-/// A set code as printed: `FNE`, `SV6a`, `30C` (at least one letter).
+/// A set code as printed: `FNE`, `SV6a`, `30C` (at least one letter), or a
+/// Japanese one whose `S` was read as a `5` ([`japanese_alias`]): `512`.
 pub fn is_set_code(text: &str) -> bool {
-    SET_CODE.is_match(text) && text.chars().any(|c| c.is_ascii_alphabetic())
+    SET_CODE.is_match(text)
+        && (text.chars().any(|c| c.is_ascii_alphabetic())
+            || (matches!(text.len(), 2 | 3) && japanese_alias(text).is_some()))
+}
+
+/// The `S` printed on Japanese cards looks like a `5`: the code to try when
+/// one typed with a leading `5` is unknown (`5V6a` → `SV6a`, `512` → `S12`).
+pub fn japanese_alias(code: &str) -> Option<String> {
+    code.strip_prefix('5')
+        .filter(|rest| !rest.is_empty())
+        .map(|rest| format!("S{rest}"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +274,24 @@ mod tests {
         assert!(is_set_size("128", Some(128)) && is_set_size("030", Some(30)));
         assert!(!is_set_size("030", Some(128)) && !is_set_size("TG30", Some(30)));
         assert!(!is_set_size("128", None));
+    }
+
+    #[test]
+    fn a_japanese_s_read_as_a_5() {
+        assert_eq!(japanese_alias("5V6a").as_deref(), Some("SV6a"));
+        assert_eq!(japanese_alias("58a").as_deref(), Some("S8a"));
+        assert_eq!(japanese_alias("512").as_deref(), Some("S12"));
+        assert_eq!(japanese_alias("SV6a"), None);
+        assert_eq!(japanese_alias("30C"), None);
+        assert_eq!(japanese_alias("5"), None);
+        assert!(is_set_code("58a"));
+        assert!(is_set_code("512"));
+        assert_eq!(
+            parse("512 001/098"),
+            Ok(card_ref(Some("512"), "001", Some("098")))
+        );
+        assert_eq!(parse("58 001"), Ok(card_ref(Some("58"), "001", None)));
+        assert_eq!(parse("5123 001"), Err(CardRefError::Invalid));
     }
 
     #[test]

@@ -32,14 +32,12 @@ use pokemon_domain::price::copy_value;
 use pokemon_domain::{language_label, Source, Variant};
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use sqlx::{QueryBuilder, Sqlite};
+use sqlx::QueryBuilder;
 
 use crate::store::prices::{self, VariantPrices};
 use common::db::{Money, Pool};
-use common::sql::like_pattern;
 use common::web::error::{AppResult, OrNotFound};
 use common::web::filters;
-use common::web::pagination::{self, Page, PageParam};
 use common::web::tiles::{dotted, CardShape, CardTile, View};
 use common::AppState;
 
@@ -118,6 +116,7 @@ pub struct CopyRow {
     pub opening_id: Option<i64>,
     pub catalogue: String,
     pub tcgdex_id: String,
+    pub set_id: String,
     pub set_name: String,
     pub local_id: String,
     pub name_fr: Option<String>,
@@ -140,7 +139,7 @@ impl CopyRow {
     pub const SELECT: &'static str = "SELECT pc.id, pc.card_id, pc.language, pc.variant,
             pc.condition, pc.full_art, pc.source, pc.obtained_on, pc.price, pc.grader,
             pc.grade, pc.cert_number, pc.estimate, pc.sold_on, pc.sold_price, pc.note,
-            pc.added_on, pc.opening_id, c.catalogue, c.tcgdex_id, c.set_name, c.local_id,
+            pc.added_on, pc.opening_id, c.catalogue, c.tcgdex_id, c.set_id, c.set_name, c.local_id,
             c.name_fr, c.name_en, c.name_ja, c.name_manual, c.rarity, c.types, c.image,
             c.image_fr, c.image_from
          FROM pokemon_copy pc JOIN pokemon_card c ON c.id = pc.card_id";
@@ -201,10 +200,17 @@ impl CopyRow {
         has_picture(&self.image, &self.image_fr, &self.image_from)
     }
 
-    /// Where its picture comes from when not TCGdex (`pokemontcg:swsh10tg-TG29`),
-    /// or empty.
-    pub fn picture_from(&self) -> &str {
-        self.image_from.as_deref().unwrap_or("")
+    /// The service its picture was borrowed from, empty when it is TCGdex's.
+    pub fn borrowed_from(&self) -> &'static str {
+        match self
+            .image_from
+            .as_deref()
+            .and_then(|from| from.split(':').next())
+        {
+            Some("limitless") => "Limitless TCG",
+            Some("pokemontcg") => "the Pokémon TCG API",
+            _ => "",
+        }
     }
 
     pub fn image_src(&self) -> String {
@@ -294,7 +300,44 @@ impl CopyRow {
             faded: self.is_sold(),
             missing: false,
             ban: None,
+            data: Vec::new(),
         }
+    }
+
+    /// What the card list searches, filters and sorts on (`card_filter.js`);
+    /// the values are the filters' choices. `order`: its place by set.
+    pub fn filter_data(&self, order: &usize) -> Vec<(&'static str, String)> {
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
+        let flag = |on: bool| if on { "1" } else { "" }.to_string();
+        let search = [
+            text(&self.name_fr),
+            text(&self.name_en),
+            text(&self.name_ja),
+            text(&self.name_manual),
+            self.set_name.clone(),
+            self.local_id.clone(),
+        ];
+        vec![
+            ("search", search.join(" ")),
+            ("type", text(&self.types)),
+            ("set", self.set_id.clone()),
+            ("rarity", text(&self.rarity)),
+            ("language", self.language.clone()),
+            ("source", self.source.clone()),
+            ("full_art", flag(self.full_art)),
+            ("graded", flag(self.is_graded())),
+            (
+                "sold",
+                if self.is_sold() { "sold" } else { "owned" }.to_string(),
+            ),
+            (
+                "value",
+                self.value.map(|v| v.to_string()).unwrap_or_default(),
+            ),
+            ("obtained", text(&self.obtained_on)),
+            ("order", order.to_string()),
+            ("id", self.id.to_string()),
+        ]
     }
 
     pub(crate) fn set_value(&mut self, prices: &HashMap<i64, VariantPrices>) {
@@ -316,113 +359,12 @@ fn money(amount: Option<Decimal>) -> String {
         .unwrap_or_default()
 }
 
-/// The list's filters and sort; every field as typed.
+/// The list's parameters; the filters are the browser's
+/// (`static/js/card_filter.js`).
 #[derive(Debug, Default, Deserialize)]
-pub struct PokemonFilter {
-    pub q: Option<String>,
-    #[serde(rename = "type")]
-    pub kind: Option<String>,
-    pub set: Option<String>,
-    pub rarity: Option<String>,
-    pub full_art: Option<String>,
-    pub language: Option<String>,
-    pub graded: Option<String>,
-    pub source: Option<String>,
-    /// `owned` (default), `sold`, `all`.
-    pub sold: Option<String>,
-    /// `set` (default), `price`, `added`.
-    pub sort: Option<String>,
+pub struct ListParams {
     /// `grid` (default), `table`: [`View`].
     pub view: Option<String>,
-}
-
-fn given(value: &Option<String>) -> Option<&str> {
-    value.as_deref().map(str::trim).filter(|v| !v.is_empty())
-}
-
-impl PokemonFilter {
-    fn push_where(&self, qb: &mut QueryBuilder<'_, Sqlite>) {
-        qb.push(" WHERE 1");
-        if let Some(q) = given(&self.q) {
-            let pattern = like_pattern(q);
-            qb.push(" AND (");
-            for (i, column) in ["c.name_fr", "c.name_en", "c.name_ja", "c.name_manual"]
-                .iter()
-                .enumerate()
-            {
-                if i > 0 {
-                    qb.push(" OR ");
-                }
-                qb.push(*column)
-                    .push(" LIKE ")
-                    .push_bind(pattern.clone())
-                    .push(" ESCAPE '\\'");
-            }
-            qb.push(")");
-        }
-        if let Some(kind) = given(&self.kind) {
-            qb.push(" AND (',' || c.types || ',') LIKE ")
-                .push_bind(format!("%,{kind},%"));
-        }
-        if let Some(set) = given(&self.set) {
-            qb.push(" AND c.set_id = ").push_bind(set.to_string());
-        }
-        if let Some(rarity) = given(&self.rarity) {
-            qb.push(" AND c.rarity = ").push_bind(rarity.to_string());
-        }
-        if given(&self.full_art).is_some() {
-            qb.push(" AND pc.full_art = 1");
-        }
-        if let Some(language) = given(&self.language) {
-            qb.push(" AND pc.language = ")
-                .push_bind(language.to_string());
-        }
-        if given(&self.graded).is_some() {
-            qb.push(" AND pc.grader IS NOT NULL");
-        }
-        if let Some(source) = given(&self.source) {
-            qb.push(" AND pc.source = ").push_bind(source.to_string());
-        }
-        match given(&self.sold) {
-            Some("sold") => qb.push(" AND pc.sold_on IS NOT NULL"),
-            Some("all") => qb.push(""),
-            _ => qb.push(" AND pc.sold_on IS NULL"),
-        };
-    }
-
-    fn sort(&self, copies: &mut [CopyRow]) {
-        match given(&self.sort) {
-            Some("price") => copies.sort_by(|a, b| b.value.cmp(&a.value).then(a.id.cmp(&b.id))),
-            Some("added") => {
-                copies.sort_by(|a, b| b.obtained_on.cmp(&a.obtained_on).then(b.id.cmp(&a.id)))
-            }
-            _ => {} // the query's order: set, then number
-        }
-    }
-
-    /// The filters and the sort, URL-encoded (without the view).
-    fn querystring(&self) -> String {
-        pagination::querystring([
-            ("q", self.q.as_deref()),
-            ("type", self.kind.as_deref()),
-            ("set", self.set.as_deref()),
-            ("rarity", self.rarity.as_deref()),
-            ("full_art", self.full_art.as_deref()),
-            ("language", self.language.as_deref()),
-            ("graded", self.graded.as_deref()),
-            ("source", self.source.as_deref()),
-            ("sold", self.sold.as_deref()),
-            ("sort", self.sort.as_deref()),
-        ])
-    }
-
-    fn view(&self) -> View {
-        View::from_param(self.view.as_deref())
-    }
-
-    fn is(value: &Option<String>, option: &str) -> bool {
-        given(value) == Some(option)
-    }
 }
 
 /// The choices of the filter form, from the copies owned.
@@ -478,15 +420,13 @@ async fn filter_options(pool: &Pool) -> sqlx::Result<FilterOptions> {
 #[template(path = "pokemon/list.html")]
 pub struct PokemonList {
     page_title: &'static str,
-    page: Page,
     view: View,
     copies: Vec<CopyRow>,
-    /// Every copy ever added (sold ones too).
-    total: i64,
-    /// The value of the copies matching the filters.
+    /// The copies on the page (the public copy: those not sold).
+    total: usize,
+    /// The value of the copies not sold.
     value: Decimal,
     without_price: usize,
-    filter: PokemonFilter,
     options: FilterOptions,
 }
 
@@ -496,69 +436,42 @@ impl PokemonList {
     }
 
     fn tiles(&self) -> Vec<CardTile> {
-        self.copies.iter().map(CopyRow::tile).collect()
-    }
-
-    fn sort_is(&self, option: &str) -> bool {
-        given(&self.filter.sort).unwrap_or("set") == option
-    }
-
-    fn sold_is(&self, option: &str) -> bool {
-        given(&self.filter.sold).unwrap_or("owned") == option
-    }
-
-    fn type_is(&self, option: &str) -> bool {
-        PokemonFilter::is(&self.filter.kind, option)
-    }
-
-    fn set_is(&self, option: &str) -> bool {
-        PokemonFilter::is(&self.filter.set, option)
-    }
-
-    fn rarity_is(&self, option: &str) -> bool {
-        PokemonFilter::is(&self.filter.rarity, option)
-    }
-
-    fn language_is(&self, option: &str) -> bool {
-        PokemonFilter::is(&self.filter.language, option)
-    }
-
-    fn source_is(&self, option: &str) -> bool {
-        PokemonFilter::is(&self.filter.source, option)
-    }
-
-    fn q_value(&self) -> &str {
-        given(&self.filter.q).unwrap_or("")
-    }
-
-    fn full_art_checked(&self) -> bool {
-        given(&self.filter.full_art).is_some()
-    }
-
-    fn graded_checked(&self) -> bool {
-        given(&self.filter.graded).is_some()
+        self.copies
+            .iter()
+            .enumerate()
+            .map(|(order, copy)| CardTile {
+                data: copy.filter_data(&order),
+                ..copy.tile()
+            })
+            .collect()
     }
 
     fn sources(&self) -> [Source; 5] {
         Source::ALL
     }
 
-    /// The same filters, in the other view.
     fn other_view_href(&self) -> String {
-        self.view.other_href("/pokemon", &self.filter.querystring())
+        self.view.other_href("/pokemon")
+    }
+
+    fn search_placeholder(&self) -> &'static str {
+        "Search a name (French, English or Japanese), a set, a number…"
     }
 }
 
-/// `/pokemon`.
+/// `/pokemon`: every copy on one page, in the sets' order; the browser
+/// searches, filters (the cards owned, unless asked) and sorts them. The
+/// public copy has the cards owned only.
 pub async fn list(
     State(state): State<AppState>,
-    Query(page): Query<PageParam>,
-    Query(filter): Query<PokemonFilter>,
+    Query(params): Query<ListParams>,
 ) -> AppResult<PokemonList> {
     let pool = &state.pool;
 
     let mut select = QueryBuilder::new(CopyRow::SELECT);
-    filter.push_where(&mut select);
+    if common::export::public_copy() {
+        select.push(" WHERE pc.sold_on IS NULL");
+    }
     select.push(
         " ORDER BY c.catalogue, c.set_id,
              CAST(ltrim(c.local_id, 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz') AS INTEGER),
@@ -579,34 +492,15 @@ pub async fn list(
         .iter()
         .filter(|c| !c.is_sold() && c.value.is_none())
         .count();
-    filter.sort(&mut copies);
-
-    let view = filter.view();
-    let size = view.page_size();
-    let page = Page::sized(
-        page.page,
-        copies.len() as i64,
-        view.keep(&filter.querystring()),
-        size,
-    );
-    let copies = copies
-        .into_iter()
-        .skip(page.offset() as usize)
-        .take(size as usize)
-        .collect();
 
     Ok(PokemonList {
         page_title: "Pokémon cards",
-        page,
-        view,
+        view: View::from_param(params.view.as_deref()),
+        total: copies.len(),
         copies,
-        total: sqlx::query_scalar("SELECT count(*) FROM pokemon_copy")
-            .fetch_one(pool)
-            .await?,
         value,
         without_price,
         options: filter_options(pool).await?,
-        filter,
     })
 }
 

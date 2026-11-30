@@ -220,7 +220,7 @@ async fn save(pool: &Pool, catalogue: Catalogue, card: &Fetched) -> AppResult<i6
 /// Limitless TCG (`store::limitless`: English in `image`, French in
 /// `image_fr`, `image_from = 'limitless:<id>'`), else from the Pokémon TCG
 /// API (`store::ptcgio`: `image`, `image_from = 'pokemontcg:<its id>'`);
-/// `''` when neither has it. TCGdex's own pictures are never overwritten. Never another print's: the picture would be wrong (a Trainer
+/// `''` when neither has it. A Japanese card: [`lookup_japanese`]. TCGdex's own pictures are never overwritten. Never another print's: the picture would be wrong (a Trainer
 /// Gallery's artwork is its own). A failure (that service answers 500 now
 /// and then) is not saved: the card is tried again an hour later. The
 /// picture's URL, if any. Asks the network: not inside a write transaction.
@@ -243,11 +243,11 @@ pub async fn find_image(
             .bind(card_id)
             .fetch_one(pool)
             .await?;
+    let json: Value = serde_json::from_str(&json).unwrap_or_default();
     let found = if catalogue == Catalogue::Japanese.code() {
-        // the Pokémon TCG API has no Japanese cards
-        Ok(None)
+        Ok(lookup_japanese(http, &json).await)
     } else {
-        lookup_elsewhere(http, &serde_json::from_str(&json).unwrap_or_default()).await
+        lookup_elsewhere(http, &json).await
     };
     let found = match found {
         Ok(found) => found,
@@ -287,6 +287,19 @@ struct Elsewhere {
     from: String,
     image: Option<String>,
     image_fr: Option<String>,
+}
+
+/// A Japanese card's scan: Limitless TCG's (the Pokémon TCG API has no
+/// Japanese cards). Not the files TCGdex's asset server has without listing
+/// them in its API: some show another card (`M1S/069` is card 076).
+async fn lookup_japanese(http: &reqwest::Client, json: &Value) -> Option<Elsewhere> {
+    let (number, set_id) = (json["localId"].as_str()?, json["set"]["id"].as_str()?);
+    let url = limitless::find_japanese(http, set_id, number).await?;
+    Some(Elsewhere {
+        from: format!("limitless:jp:{set_id}_{number}"),
+        image: Some(url),
+        image_fr: None,
+    })
 }
 
 /// Limitless TCG's, else the Pokémon TCG API's card for TCGdex's English card JSON.
