@@ -284,6 +284,8 @@ mod tests {
         assert_eq!(japanese_alias("SV6a"), None);
         assert_eq!(japanese_alias("30C"), None);
         assert_eq!(japanese_alias("5"), None);
+        assert!(is_set_code("58a"));
+        assert!(is_set_code("512"));
         assert_eq!(
             parse("512 001/098"),
             Ok(card_ref(Some("512"), "001", Some("098")))

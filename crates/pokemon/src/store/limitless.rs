@@ -93,7 +93,16 @@ mod tests {
 
     #[test]
     fn japanese_urls_drop_leading_zeros() {
-        assert!(japanese_url("M1S", "049").ends_with("/tpc/M1S/M1S_49_R_JP_LG.png"));
+        // The two Japanese cards already in the collection without a
+        // TCGdex picture: M1S-049 and M1S-069.
+        assert_eq!(
+            japanese_url("M1S", "049"),
+            "https://limitlesstcg.nyc3.digitaloceanspaces.com/tpc/M1S/M1S_49_R_JP_LG.png"
+        );
+        assert_eq!(
+            japanese_url("M1S", "069"),
+            "https://limitlesstcg.nyc3.digitaloceanspaces.com/tpc/M1S/M1S_69_R_JP_LG.png"
+        );
         assert!(japanese_url("SV3a", "71").ends_with("/tpc/SV3a/SV3a_71_R_JP_LG.png"));
     }
 
