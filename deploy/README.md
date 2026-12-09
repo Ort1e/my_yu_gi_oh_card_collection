@@ -341,8 +341,10 @@ in `X-Forwarded-For` (the wrong-password limit is per visitor,
   the CI builds one **static** binary (musl, for any x86-64 processor:
   the NAS's is older than the CI's) and the NAS only downloads it.
 - **The OVH hosting** (free plan: 100 MB, static files and PHP, no
-  program of ours can run there) gets only files: the public copy, about
-  20 MB, nothing to attack.
+  program of ours can run there) gets only files: the public copy, kept
+  under 55 MB (`export-public --max-size-mb`: the pictures are made smaller
+  down a ladder, 360 px q85 to 240 px q45, and the export fails below
+  that), nothing to attack.
 - **The copies**: every morning on the NAS's other volume (other disks), and
   weekly into the private data repository from the computer, since the
   NAS has no `git` (and installing packages on a ReadyNAS is risky).

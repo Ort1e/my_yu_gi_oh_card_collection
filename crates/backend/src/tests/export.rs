@@ -90,7 +90,7 @@ async fn the_public_copy_holds_nothing_private() {
 
     let out = t.state.media_dir.parent().unwrap().join("site");
     let static_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../static"));
-    crate::commands::export::export(&t.state, &out, static_dir)
+    crate::commands::export::export(&t.state, &out, static_dir, 55)
         .await
         .unwrap();
 
@@ -260,14 +260,14 @@ async fn the_public_copy_holds_nothing_private() {
     }
 
     // a second export replaces the first; a folder of something else is refused
-    crate::commands::export::export(&t.state, &out, static_dir)
+    crate::commands::export::export(&t.state, &out, static_dir, 55)
         .await
         .unwrap();
     let other = t.state.media_dir.parent().unwrap().join("other");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("keep.txt"), "mine").unwrap();
     assert!(
-        crate::commands::export::export(&t.state, &other, static_dir)
+        crate::commands::export::export(&t.state, &other, static_dir, 55)
             .await
             .is_err()
     );
