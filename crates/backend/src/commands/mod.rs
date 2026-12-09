@@ -52,10 +52,12 @@ pub const USAGE: &str = "usage:
   backend clean-pictures [--dry-run]
       delete the cached card pictures (Yu-Gi-Oh!, Pokémon) no card uses any
       more; downloaded again if needed (the server does it daily)
-  backend export-public [--out DIR]
+  backend export-public [--out DIR] [--max-size-mb N]
       write the public copy of the collections (static pages: the cards,
       the Pokémon wishlist, the books, with market values) into DIR
-      (default public-export/), to put on the web hosting
+      (default public-export/), to put on the web hosting; the pictures are
+      made smaller until the copy weighs at most N MB (default 55, the OVH
+      plan), the command fails if they can't be
   backend backup --to DIR [--keep DAYS]
       a copy of the data made while the server runs: DIR/app-DATE.db, the
       media mirrored into DIR/media, copies older than DAYS (14) deleted
@@ -92,6 +94,7 @@ pub enum Command {
     },
     ExportPublic {
         out: PathBuf,
+        max_size_mb: u64,
     },
     Backup {
         to: PathBuf,
@@ -122,10 +125,13 @@ impl Command {
         } else {
             Vec::new()
         };
-        let out = if name == "export-public" {
-            take_value(&mut flags, "--out")?
+        let (out, max_size) = if name == "export-public" {
+            (
+                take_value(&mut flags, "--out")?,
+                take_value(&mut flags, "--max-size-mb")?,
+            )
         } else {
-            None
+            (None, None)
         };
         let (to, keep) = if name == "fetch-release" {
             (
@@ -193,6 +199,12 @@ impl Command {
             },
             "export-public" => Command::ExportPublic {
                 out: out.map_or_else(|| PathBuf::from("public-export"), PathBuf::from),
+                max_size_mb: match max_size {
+                    Some(mb) => mb
+                        .parse()
+                        .map_err(|_| format!("--max-size-mb needs a number of MB, got {mb:?}"))?,
+                    None => export::DEFAULT_MAX_SIZE_MB,
+                },
             },
             "fetch-release" => Command::FetchRelease {
                 to: PathBuf::from(to),
@@ -291,8 +303,8 @@ pub async fn run(command: Command, state: &AppState) -> anyhow::Result<()> {
         Command::CleanPictures { dry_run } => pictures::clean(state, dry_run).await,
         Command::Backup { to, keep_days } => backup::run(state, &to, keep_days).await,
         Command::FetchRelease { to } => release::run(&state.http, &to).await,
-        Command::ExportPublic { out } => {
-            export::export(state, &out, std::path::Path::new("static")).await
+        Command::ExportPublic { out, max_size_mb } => {
+            export::export(state, &out, std::path::Path::new("static"), max_size_mb).await
         }
         Command::ImportTournamentNotes { file, dry_run } => {
             tournament_notes::import(state, &file, dry_run).await
@@ -363,15 +375,25 @@ mod tests {
         assert_eq!(
             parse(&["export-public"]),
             Ok(Command::ExportPublic {
-                out: PathBuf::from("public-export")
+                out: PathBuf::from("public-export"),
+                max_size_mb: 55
             })
         );
         assert_eq!(
             parse(&["export-public", "--out", "/tmp/site"]),
             Ok(Command::ExportPublic {
-                out: PathBuf::from("/tmp/site")
+                out: PathBuf::from("/tmp/site"),
+                max_size_mb: 55
             })
         );
+        assert_eq!(
+            parse(&["export-public", "--max-size-mb", "40"]),
+            Ok(Command::ExportPublic {
+                out: PathBuf::from("public-export"),
+                max_size_mb: 40
+            })
+        );
+        assert!(parse(&["export-public", "--max-size-mb", "big"]).is_err());
         assert!(parse(&["export-public", "--out"]).is_err());
         assert_eq!(
             parse(&["backup", "--to", "/Data500/b", "--keep", "7"]),

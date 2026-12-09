@@ -15,7 +15,7 @@
 //! cards.html                /cards
 //! cards-page-2.html         /cards?page=2 (only `page` and `view` are kept)
 //! cards-12.html             /cards/12
-//! img/card-image-12.webp    /card-image/12, 480 px wide
+//! img/card-image-12.webp    /card-image/12, at most 360 px wide (smaller if the budget asks)
 //! static/…                  the stylesheets and scripts the pages use
 //! ```
 
@@ -36,13 +36,50 @@ use crate::photos;
 /// missing or empty one) is emptied and written again.
 const MARKER: &str = ".public-export";
 
-/// The largest width of the pictures' copies (the grids, the card pages,
-/// the picture seen large on hover or full screen). The OVH free plan has
-/// 100 MB. Measured 2026-11-14 on 824 pictures (WebP q85): 65 MB at 480 px,
-/// 41 MB at 360 px, 34 MB at 320 px (whole copy: 73, 49 and 42 MB). The
-/// card pages show the card's text, so the picture needn't be readable:
-/// 360 px stays sharp at the tiles' 170-250 px.
-const PICTURE_WIDTH: u32 = 360;
+/// How a picture's copy is made: its largest width (the grids, the card pages,
+/// the picture seen large on hover or full screen) and its WebP quality.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    pub width: u32,
+    pub quality: f32,
+}
+
+/// The pictures' settings, from the best to the **floor** (the last one:
+/// still readable at the tiles' 170-250 px; the export fails rather than go
+/// under it). The first one that makes the copy fit its size budget is used.
+/// The OVH plan is the reason (100 MB, then 55 MB wanted). Measured
+/// 2026-11-14 on 824 pictures (WebP q85): 65 MB at 480 px, 41 MB at 360 px,
+/// 34 MB at 320 px.
+pub const LADDER: [Step; 7] = [
+    Step {
+        width: 360,
+        quality: photos::WEBP_QUALITY,
+    },
+    Step {
+        width: 360,
+        quality: 75.0,
+    },
+    Step {
+        width: 360,
+        quality: 65.0,
+    },
+    Step {
+        width: 360,
+        quality: 55.0,
+    },
+    Step {
+        width: 320,
+        quality: 55.0,
+    },
+    Step {
+        width: 280,
+        quality: 50.0,
+    },
+    Step {
+        width: 240,
+        quality: 45.0,
+    },
+];
 
 /// The query parameters a copied page keeps: the others (filters) aren't
 /// in the copy.
@@ -68,16 +105,22 @@ pub struct Site<'a> {
     pub public: fn(&str) -> bool,
     /// Where `/static` is (`static`).
     pub static_dir: &'a Path,
+    /// The most the copy may weigh, in bytes: the pictures are made smaller
+    /// down the [`LADDER`] until it fits, the export fails below its floor.
+    /// `None` = no limit (the first step).
+    pub budget: Option<u64>,
 }
 
 /// What [`write_site`] wrote.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Written {
     pub pages: usize,
     pub pictures: usize,
     /// Pages or pictures the app couldn't give (their links became `#`).
     pub missing: usize,
     pub bytes: u64,
+    /// The setting the pictures were made with.
+    pub step: Option<Step>,
 }
 
 /// Write the copy into `out` (emptied first; refused if it holds something
@@ -91,6 +134,8 @@ pub async fn write_site(site: Site<'_>, out: &Path) -> anyhow::Result<Written> {
     let mut pages: Vec<(String, String, String)> = Vec::new();
     let mut statics: BTreeSet<String> = BTreeSet::new();
     let mut missing: HashSet<String> = HashSet::new();
+    // the pictures as the app gave them: made after the crawl, to fit the budget
+    let mut originals: Vec<(String, String, axum::body::Bytes)> = Vec::new();
     let mut queue: VecDeque<String> = site.start.iter().map(|s| s.to_string()).collect();
 
     while let Some(address) = queue.pop_front() {
@@ -124,21 +169,8 @@ pub async fn write_site(site: Site<'_>, out: &Path) -> anyhow::Result<Written> {
 
         if kind.starts_with("image/") {
             let name = format!("img/{}.webp", flat_name(&address));
-            let copy =
-                tokio::task::spawn_blocking(move || photos::thumbnail(&bytes, PICTURE_WIDTH))
-                    .await?;
-            match copy {
-                Ok(copy) => {
-                    std::fs::create_dir_all(out.join("img"))?;
-                    std::fs::write(out.join(&name), copy)?;
-                    written.pictures += 1;
-                    files.insert(address, name);
-                }
-                Err(error) => {
-                    tracing::warn!(address, %error, "unreadable picture");
-                    missing.insert(address);
-                }
-            }
+            files.insert(address.clone(), name.clone());
+            originals.push((address, name, bytes));
             continue;
         }
 
@@ -156,6 +188,20 @@ pub async fn write_site(site: Site<'_>, out: &Path) -> anyhow::Result<Written> {
         files.insert(address.clone(), name.clone());
         pages.push((address, name, html));
     }
+
+    // the first step: a picture that can't be read is left out
+    let first = LADDER[0];
+    let mut made = make_pictures(&originals, first).await?;
+    made.retain(|(address, name, copy)| {
+        if copy.is_some() {
+            return true;
+        }
+        tracing::warn!(address, name, "unreadable picture");
+        files.remove(address);
+        missing.insert(address.clone());
+        false
+    });
+    originals.retain(|(address, ..)| files.contains_key(address));
     written.missing = missing.len();
 
     for path in &statics {
@@ -176,8 +222,108 @@ pub async fn write_site(site: Site<'_>, out: &Path) -> anyhow::Result<Written> {
         written.pages += 1;
     }
 
+    // the pictures: the first step that fits what the pages leave of the budget
+    let pages_size = folder_size(out)?;
+    let mut step = first;
+    if let Some(budget) = site.budget {
+        let mut total = pictures_size(&made);
+        for next in LADDER.iter().skip(1) {
+            if pages_size + total <= budget {
+                break;
+            }
+            step = *next;
+            made = make_pictures(&originals, step).await?;
+            total = pictures_size(&made);
+        }
+        if pages_size + total > budget {
+            anyhow::bail!(
+                "the copy weighs {:.1} MB at the lowest picture setting ({} px, quality {}), \
+                 over the {:.1} MB budget:\n{}",
+                (pages_size + total) as f64 / 1e6,
+                step.width,
+                step.quality,
+                budget as f64 / 1e6,
+                breakdown(pages_size, &made)
+            );
+        }
+    }
+    std::fs::create_dir_all(out.join("img"))?;
+    for (_, name, copy) in &made {
+        if let Some(copy) = copy {
+            std::fs::write(out.join(name), copy)?;
+            written.pictures += 1;
+        }
+    }
+    written.step = Some(step);
     written.bytes = folder_size(out)?;
     Ok(written)
+}
+
+/// A picture's address, its file and its copy (`None` = unreadable).
+type Made = (String, String, Option<Vec<u8>>);
+
+/// Every picture made at `step`, in parallel.
+async fn make_pictures(
+    originals: &[(String, String, axum::body::Bytes)],
+    step: Step,
+) -> anyhow::Result<Vec<Made>> {
+    // as many at once as there are processors: a task per picture at once
+    // would pile up hundreds of decoded images
+    let workers = std::thread::available_parallelism().map_or(2, usize::from);
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(workers));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (i, (_, _, bytes)) in originals.iter().enumerate() {
+        let bytes = bytes.clone();
+        let permit = permits.clone().acquire_owned().await?;
+        tasks.spawn_blocking(move || {
+            let copy = photos::thumbnail(&bytes, step.width, step.quality).ok();
+            drop(permit);
+            (i, copy)
+        });
+    }
+    let mut copies: Vec<Option<Vec<u8>>> = vec![None; originals.len()];
+    while let Some(done) = tasks.join_next().await {
+        let (i, copy) = done?;
+        copies[i] = copy;
+    }
+    Ok(originals
+        .iter()
+        .zip(copies)
+        .map(|((address, name, _), copy)| (address.clone(), name.clone(), copy))
+        .collect())
+}
+
+fn pictures_size(made: &[Made]) -> u64 {
+    made.iter()
+        .map(|(_, _, copy)| copy.as_ref().map_or(0, |c| c.len() as u64))
+        .sum()
+}
+
+/// Where the weight is, for the failure message: the pages, then each kind of
+/// picture (the first part of its address: `card-image`, `pokemon`, `books`…).
+fn breakdown(pages_size: u64, made: &[Made]) -> String {
+    let mut kinds: std::collections::BTreeMap<&str, (usize, u64)> = Default::default();
+    for (address, _, copy) in made {
+        let kind = address
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or("");
+        let entry = kinds.entry(kind).or_default();
+        entry.0 += 1;
+        entry.1 += copy.as_ref().map_or(0, |c| c.len() as u64);
+    }
+    let mut lines = vec![format!(
+        "  pages and files: {:.1} MB",
+        pages_size as f64 / 1e6
+    )];
+    for (kind, (count, size)) in kinds {
+        lines.push(format!(
+            "  {kind}: {count} pictures, {:.1} MB",
+            size as f64 / 1e6
+        ));
+    }
+    lines.join("\n")
 }
 
 /// Where a link goes.
@@ -371,7 +517,16 @@ fn folder_size(dir: &Path) -> std::io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{page_url, parse_site};
+    use super::{page_url, parse_site, LADDER};
+
+    #[test]
+    fn the_ladder_only_goes_down() {
+        for pair in LADDER.windows(2) {
+            assert!(pair[1].width <= pair[0].width);
+            assert!(pair[1].quality <= pair[0].quality);
+            assert!(pair[1] != pair[0]);
+        }
+    }
 
     #[test]
     fn the_public_site_address() {

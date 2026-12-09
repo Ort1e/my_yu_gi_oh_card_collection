@@ -40,7 +40,7 @@ const JPEG_QUALITY: u8 = 82;
 /// The public copy's WebP pictures: measured on the card pictures, as close
 /// to the originals as JPEG at [`JPEG_QUALITY`] (DSSIM about 0.001) and a
 /// third smaller.
-const WEBP_QUALITY: f32 = 85.0;
+pub const WEBP_QUALITY: f32 = 85.0;
 
 /// Why a photo was refused, as shown to the user.
 #[derive(Debug, PartialEq, Eq)]
@@ -158,8 +158,8 @@ fn reduced_jpeg(bytes: &[u8], max_side: u32) -> Option<Result<DynamicImage, Phot
 
 /// A copy at most `width` px wide, never enlarged, as lossy WebP with its
 /// transparency (the Pokémon cards' corners): the public export's card
-/// pictures.
-pub fn thumbnail(bytes: &[u8], width: u32) -> Result<Vec<u8>, PhotoError> {
+/// pictures, at the WebP `quality` (0-100).
+pub fn thumbnail(bytes: &[u8], width: u32, quality: f32) -> Result<Vec<u8>, PhotoError> {
     let mut img = reader(bytes)?.decode().map_err(refused)?;
     if img.width() > width {
         img = img.resize(width, u32::MAX, FilterType::Lanczos3);
@@ -174,7 +174,7 @@ pub fn thumbnail(bytes: &[u8], width: u32) -> Result<Vec<u8>, PhotoError> {
         webp::Encoder::from_rgb(&pixels, width, height)
     };
     let webp = encoder
-        .encode_simple(false, WEBP_QUALITY)
+        .encode_simple(false, quality)
         .map_err(|e| PhotoError(format!("the picture couldn't be written ({e:?})")))?;
     Ok(webp.to_vec())
 }
@@ -235,10 +235,13 @@ mod tests {
 
     #[test]
     fn thumbnails_are_webp_and_never_enlarged() {
-        let copy = thumbnail(&png(1200, 1650), 600).unwrap();
+        let copy = thumbnail(&png(1200, 1650), 600, WEBP_QUALITY).unwrap();
         assert_eq!(image::guess_format(&copy).unwrap(), ImageFormat::WebP);
         assert_eq!(size(&copy), (600, 825));
-        assert_eq!(size(&thumbnail(&png(421, 614), 600).unwrap()), (421, 614));
+        assert_eq!(
+            size(&thumbnail(&png(421, 614), 600, WEBP_QUALITY).unwrap()),
+            (421, 614)
+        );
     }
 
     #[test]
@@ -248,7 +251,9 @@ mod tests {
         let mut original = Cursor::new(Vec::new());
         img.write_to(&mut original, ImageFormat::Png).unwrap();
 
-        let copy = image::load_from_memory(&thumbnail(original.get_ref(), 600).unwrap()).unwrap();
+        let copy =
+            image::load_from_memory(&thumbnail(original.get_ref(), 600, WEBP_QUALITY).unwrap())
+                .unwrap();
         assert!(copy.color().has_alpha());
         assert_eq!(
             copy.to_rgba8().get_pixel(0, 0)[3],

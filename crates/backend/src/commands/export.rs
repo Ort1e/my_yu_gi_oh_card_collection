@@ -12,6 +12,9 @@ use common::export::Site;
 use common::web::auth::{Auth, AuthConfig};
 use common::AppState;
 
+/// The most the copy weighs by default: the OVH plan's room (2026-12-09).
+pub(crate) const DEFAULT_MAX_SIZE_MB: u64 = 55;
+
 /// The pages the copy starts from; the first one is its home page.
 const START: [&str; 15] = [
     "/cards",
@@ -64,7 +67,12 @@ fn public(path: &str) -> bool {
 
 /// Write the copy into `out`, the stylesheets and scripts from
 /// `static_dir` (`static`).
-pub(crate) async fn export(state: &AppState, out: &Path, static_dir: &Path) -> anyhow::Result<()> {
+pub(crate) async fn export(
+    state: &AppState,
+    out: &Path,
+    static_dir: &Path,
+    max_size_mb: u64,
+) -> anyhow::Result<()> {
     // the app asked here, not over the network: no login
     let mut local = state.clone();
     local.auth = Auth::load(&state.pool, AuthConfig::default()).await?;
@@ -73,14 +81,19 @@ pub(crate) async fn export(state: &AppState, out: &Path, static_dir: &Path) -> a
         start: &START,
         public,
         static_dir,
+        budget: Some(max_size_mb * 1_000_000),
     };
     let written = common::export::write_site(site, out).await?;
 
     println!(
-        "{}: {} pages, {} pictures, {} missing, {:.1} MB",
+        "{}: {} pages, {} pictures ({}), {} missing, {:.1} MB of {max_size_mb}",
         out.display(),
         written.pages,
         written.pictures,
+        written.step.map_or_else(String::new, |s| format!(
+            "{} px, quality {}",
+            s.width, s.quality
+        )),
         written.missing,
         written.bytes as f64 / 1_000_000.0
     );
